@@ -9,7 +9,6 @@
 A terminal-based HTTP testing utility with a live dashboard, performance metrics, and JSON/CSV reports.
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![Async](https://img.shields.io/badge/Async- asyncio-6C5CE7?style=for-the-badge)](https://docs.python.org/3/library/asyncio.html)
 [![Interface](https://img.shields.io/badge/Interface-Rich-00A98F?style=for-the-badge)](https://github.com/Textualize/rich)
 
 </div>
