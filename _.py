@@ -161,8 +161,11 @@ async def worker(
     delay: float,
     timeout: float,
     rate_limiter: Optional[asyncio.Semaphore],
+    connect_timeout: Optional[float] = None,
 ) -> None:
-    timeout_obj = aiohttp.ClientTimeout(total=timeout)
+    timeout_obj = aiohttp.ClientTimeout(
+        total=timeout, sock_connect=connect_timeout,
+    )
     method = method.upper()
 
     while not stop_event.is_set():
@@ -199,6 +202,9 @@ async def worker(
             metrics.record_failure(f"client_error:{type(e).__name__}")
         except Exception as e:  # noqa: BLE001
             metrics.record_failure(f"other:{type(e).__name__}")
+        finally:
+            if rate_limiter is not None:
+                rate_limiter.release()
 
         if delay > 0:
             try:
@@ -237,6 +243,7 @@ def _make_ns(**kw) -> argparse.Namespace:
         header=[], body=None, auth=None,
         user_agent=None, max_concurrent=None,
         ramp_up=0, insecure=False, output=None,
+        connect_timeout=None,
     )
     base.update(kw)
     return argparse.Namespace(**base)
@@ -733,7 +740,7 @@ def _confirm_summary(ns: argparse.Namespace) -> bool:
         t.add_row("Auth", "Basic (hidden)")
 
     console.print(Panel(
-        t, title="[bold bright_green]📋 TEST CONFIGURATION[/]",
+        t, title="[bold bright_green]TEST CONFIGURATION[/]",
         border_style="bright_green", box=box.DOUBLE, padding=(1, 2),
     ))
 
@@ -800,17 +807,17 @@ def make_main_panel(m: Metrics, elapsed: float,
                    if m.total_requests else 0)
     fail_pct = 100 - success_pct if m.total_requests else 0
 
-    table.add_row("⏱  Elapsed",     f"[white]{elapsed:7.2f}s[/white]{progress}")
-    table.add_row("⚡ Total reqs",   f"[bold white]{m.total_requests:,}[/bold white]")
-    table.add_row("✓  Successful",  f"[bright_green]{m.success_requests:,}[/bright_green]  ({success_pct:.1f}%)")
-    table.add_row("✗  Failed",      f"[bright_red]{m.failed_requests:,}[/bright_red]  ({fail_pct:.1f}%)")
-    table.add_row("🚀 Live RPS",    f"[bold yellow]{rps:9.1f}[/bold yellow]")
-    table.add_row("📊 Avg latency", f"{avg:7.2f} ms")
-    table.add_row("📈 Cur latency", f"{cur_lat:7.2f} ms")
-    table.add_row("💾 Data recv",   f"{m.bytes_received/1024:9.2f} KB")
-    table.add_row("👥 Workers",     f"{config.workers}")
+    table.add_row("Elapsed",     f"[white]{elapsed:7.2f}s[/white]{progress}")
+    table.add_row("Total reqs",   f"[bold white]{m.total_requests:,}[/bold white]")
+    table.add_row("Successful",  f"[bright_green]{m.success_requests:,}[/bright_green]  ({success_pct:.1f}%)")
+    table.add_row("Failed",      f"[bright_red]{m.failed_requests:,}[/bright_red]  ({fail_pct:.1f}%)")
+    table.add_row("Live RPS",    f"[bold yellow]{rps:9.1f}[/bold yellow]")
+    table.add_row("Avg latency", f"{avg:7.2f} ms")
+    table.add_row("Cur latency", f"{cur_lat:7.2f} ms")
+    table.add_row("Data recv",   f"{m.bytes_received/1024:9.2f} KB")
+    table.add_row("Workers",     f"{config.workers}")
 
-    return Panel(table, title="[bold bright_yellow]⚡ LIVE STATS[/]",
+    return Panel(table, title="[bold bright_yellow]LIVE STATS[/]",
                  border_style="bright_blue", box=box.ROUNDED, padding=(1, 2))
 
 
@@ -838,7 +845,7 @@ def make_status_panel(m: Metrics) -> Panel:
         table.add_row(f"[{color}]{code}[/]", f"{n:,}",
                       f"{pct:.1f}%", f"[{color}]{bar}[/]")
 
-    return Panel(table, title="[bold bright_magenta]📡 STATUS CODES[/]",
+    return Panel(table, title="[bold bright_magenta]STATUS CODES[/]",
                  border_style="bright_magenta", box=box.ROUNDED, padding=(1, 1))
 
 
@@ -860,7 +867,7 @@ def make_error_panel(m: Metrics) -> Panel:
         bar = _bar(n, max_count, 16)
         table.add_row(err, f"{n:,}", f"[bright_red]{bar}[/]")
 
-    return Panel(table, title="[bold bright_red]⚠  ERRORS[/]",
+    return Panel(table, title="[bold bright_red]ERRORS[/]",
                  border_style="bright_red", box=box.ROUNDED, padding=(1, 1))
 
 
@@ -900,7 +907,7 @@ def make_latency_histogram(m: Metrics) -> Panel:
         lines = ["[dim]No samples in buckets[/]"]
 
     body = Text("\n".join(str(l) for l in lines), style="white")
-    return Panel(body, title="[bold bright_green]📊 LATENCY HISTOGRAM[/]",
+    return Panel(body, title="[bold bright_green]LATENCY HISTOGRAM[/]",
                  border_style="bright_green", box=box.ROUNDED, padding=(1, 2))
 
 
@@ -1120,8 +1127,10 @@ async def run(args: argparse.Namespace) -> int:
         ssl_ctx.verify_mode = ssl.CERT_NONE
 
     connector = aiohttp.TCPConnector(
-        limit=args.workers, limit_per_host=args.workers,
+        limit=0, limit_per_host=args.workers,
         ssl=ssl_ctx, enable_cleanup_closed=True,
+        ttl_dns_cache=300, use_dns_cache=True,
+        keepalive_timeout=30, force_close=False,
     )
     auth = None
     if args.auth:
@@ -1151,25 +1160,25 @@ async def run(args: argparse.Namespace) -> int:
     cfg_table = Table(show_header=False, box=box.SIMPLE, padding=(0, 2))
     cfg_table.add_column(style="bold cyan")
     cfg_table.add_column(style="white")
-    cfg_table.add_row("🎯 Target",    url)
-    cfg_table.add_row("🛠  Method",    args.method.upper())
-    cfg_table.add_row("👥 Workers",   str(args.workers))
-    cfg_table.add_row("⏱  Duration",  f"{timeout_s}s" if timeout_s else "until Ctrl+C")
-    cfg_table.add_row("🔢 Max reqs",  str(args.num_requests or "∞"))
-    cfg_table.add_row("⌛ Timeout",   f"{args.timeout}s")
-    cfg_table.add_row("📊 Delay",     f"{args.delay}s")
-    cfg_table.add_row("🚀 Concurrent", str(args.max_concurrent or "∞"))
-    cfg_table.add_row("📈 Ramp-up",   f"{args.ramp_up}/s" if args.ramp_up else "instant")
+    cfg_table.add_row("Target",    url)
+    cfg_table.add_row("Method",    args.method.upper())
+    cfg_table.add_row("Workers",   str(args.workers))
+    cfg_table.add_row("Duration",  f"{timeout_s}s" if timeout_s else "until Ctrl+C")
+    cfg_table.add_row("Max reqs",  str(args.num_requests or "∞"))
+    cfg_table.add_row("Timeout",   f"{args.timeout}s")
+    cfg_table.add_row("Delay",     f"{args.delay}s")
+    cfg_table.add_row("Concurrent", str(args.max_concurrent or "∞"))
+    cfg_table.add_row("Ramp-up",   f"{args.ramp_up}/s" if args.ramp_up else "instant")
     if headers:
-        cfg_table.add_row("📝 Headers", str(headers))
+        cfg_table.add_row("Headers", str(headers))
     if body:
-        cfg_table.add_row("📦 Body",    body.decode()[:60] + ("..." if len(body) > 60 else ""))
+        cfg_table.add_row("Body",    body.decode()[:60] + ("..." if len(body) > 60 else ""))
     if auth:
-        cfg_table.add_row("🔐 Auth",    "Basic (hidden)")
+        cfg_table.add_row("Auth",    "Basic (hidden)")
 
     console.print(Panel(
         cfg_table,
-        title="[bold bright_green]🚀 LAUNCH CONFIGURATION[/]",
+        title="[bold bright_green]LAUNCH CONFIGURATION[/]",
         border_style="bright_green", box=box.DOUBLE, padding=(1, 2),
     ))
 
@@ -1200,6 +1209,7 @@ async def run(args: argparse.Namespace) -> int:
                         metrics, stop_event, args.num_requests,
                         request_counter, counter_lock,
                         args.delay, args.timeout, rate_limiter,
+                        args.connect_timeout,
                     ))
                     all_tasks.append(t)
                 launched += batch
@@ -1257,6 +1267,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("-n", "--num-requests", type=int, default=None)
     p.add_argument("--delay", type=float, default=0.0)
     p.add_argument("-t", "--timeout", type=float, default=10.0)
+    p.add_argument("--connect-timeout", type=float, default=None,
+                   help="Fail a connection attempt after N seconds "
+                        "(separate from --timeout); speeds up retries "
+                        "against a host that is silently dropping packets")
     p.add_argument("-m", "--method", default="GET")
     p.add_argument("-H", "--header", action="append", default=[])
     p.add_argument("-b", "--body", default=None)
